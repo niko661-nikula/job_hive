@@ -12,6 +12,7 @@ from job_hive.utils import get_now
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
     from job_hive import Group
+    from job_hive import Pipeline
 
 
 class HiveWork:
@@ -22,6 +23,15 @@ class HiveWork:
 
     def push(self, func, *args, **kwargs) -> str:
         job = Job(func, *args, **kwargs)
+        self._queue.enqueue(job)
+        return job.job_id
+
+    def push_pipeline(self, pipeline: 'Pipeline', *args, **kwargs) -> str:
+        """
+        Push a pipeline to the queue.
+        """
+        # Use the pipeline's to_job method to create the wrapper job
+        job = pipeline.to_job(*args, **kwargs)
         self._queue.enqueue(job)
         return job.job_id
 
@@ -117,6 +127,14 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline_commit(self, pipeline: 'Pipeline'):
+        """
+        Commit a pipeline of jobs to the queue.
+        """
+        with pipeline:
+            self._queue.enqueue(*pipeline.jobs)
+        return pipeline
 
     def __len__(self) -> int:
         return self._queue.size
