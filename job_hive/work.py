@@ -2,7 +2,7 @@ import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor
 from functools import wraps
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, Any
 
 from job_hive.core import Status
 from job_hive.job import Job
@@ -12,6 +12,7 @@ from job_hive.utils import get_now
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
     from job_hive import Group
+    from job_hive import Pipeline
 
 
 class HiveWork:
@@ -57,10 +58,14 @@ Started work...
                         continue
                     job.query["ended_at"] = get_now()
                     try:
-                        job.query["result"] = str(future.result())
+                        result = future.result()
+                        job.query["result"] = str(result)
                         job.query["status"] = Status.SUCCESS.value
                         self.logger.info(f"Successes job: {job.job_id}")
                         self._queue.ttl(job.job_id, result_ttl)
+
+                        # 处理pipeline：将结果传递给下一个任务
+                        self._handle_pipeline_next_job(job, result)
                     except Exception as e:
                         job.query["error"] = "{}\n{}".format(e, traceback.format_exc())
                         job.query["status"] = Status.FAILURE.value
@@ -117,6 +122,44 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline_commit(self, pipeline: 'Pipeline'):
+        """
+        Commit a pipeline of jobs to the queue.
+        Jobs will be executed sequentially, with each job's output
+        passed as input to the next job.
+        """
+        with pipeline:
+            pipeline.prepare_jobs()
+            self._queue.enqueue(*pipeline.jobs)
+        return pipeline
+
+    def _handle_pipeline_next_job(self, current_job: 'Job', result: Any):
+        """
+        Handle passing the result to the next job in the pipeline.
+        """
+        from job_hive.pipeline import Pipeline
+
+        # 检查是否是pipeline任务
+        if not Pipeline.is_pipeline_job(current_job):
+            return
+
+        # 获取下一个任务的ID
+        next_job_id = Pipeline.get_next_job_id(current_job)
+        if next_job_id is None:
+            return
+
+        # 获取下一个任务
+        next_job = self._queue.get_job(next_job_id)
+        if next_job is None:
+            return
+
+        # 获取当前任务的pipeline上下文并准备下一个任务
+        context = Pipeline.get_pipeline_context(current_job)
+        Pipeline.prepare_next_job(next_job, result, context)
+
+        # 更新队列中的任务
+        self._queue.update_status(next_job)
 
     def __len__(self) -> int:
         return self._queue.size
