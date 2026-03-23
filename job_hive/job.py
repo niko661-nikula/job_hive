@@ -102,6 +102,19 @@ class Job:
         func = import_attribute(self.func)
         if hasattr(func, '__wrapped__'):
             func = func.__wrapped__
+
+        # 检查是否有pipeline上下文
+        pipeline_context = self._kwargs.pop('_pipeline_context', None)
+        pipeline_result = self._kwargs.pop('_pipeline_result', None)
+
+        if pipeline_result is not None:
+            # 如果是pipeline中的后续任务，将上一个任务的结果作为第一个参数
+            if self._args:
+                new_args = (pipeline_result,) + self._args[1:]
+            else:
+                new_args = (pipeline_result,)
+            return func(*new_args, **self._kwargs)
+
         return func(*self._args, **self._kwargs)
 
     def __repr__(self):
